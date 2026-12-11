@@ -5,8 +5,10 @@ import httpx
 import json
 import gzip
 
-from .shared import build_headers, validate_response
+from .shared import build_headers, validate_response, with_script_hash, is_script_required
 from .akamai_input import SensorInput, PixelInput, SbsdInput
+from .datadome_input import DataDomeInterstitialInput, DataDomeSliderInput, DataDomeTagsInput
+from .results import DataDomeInterstitialResult, DataDomeSliderResult, DataDomeTagsResult, _client_hints
 
 #: Default API base url used when none is configured.
 DEFAULT_BASE_URL = "https://sold-out.dev"
@@ -125,6 +127,51 @@ class Session:
             'acceptLanguage': input_data.accept_language,
         })
 
+    def generate_interstitial_payload(self, input_data: DataDomeInterstitialInput) -> DataDomeInterstitialResult:
+        """
+        Returns the DataDome interstitial payload using the API.
+
+        A request that carries the challenge bundle sends only its hash first, and the bundle itself only when the
+        API has not seen it yet.
+
+        Args:
+            input_data (DataDomeInterstitialInput): An instance of DataDomeInterstitialInput.
+
+        Returns:
+            DataDomeInterstitialResult: payload (to POST to /interstitial/) and client_hints.
+        """
+        data = self._post_script(f"{self.base_url}/datadome/interstitial", input_data.to_dict())
+        return DataDomeInterstitialResult(data["payload"], _client_hints(data))
+
+    def generate_slider_payload(self, input_data: DataDomeSliderInput) -> DataDomeSliderResult:
+        """
+        Returns the DataDome slider check URL using the API.
+
+        A request that carries the challenge bundle sends only its hash first, and the bundle itself only when the
+        API has not seen it yet.
+
+        Args:
+            input_data (DataDomeSliderInput): An instance of DataDomeSliderInput.
+
+        Returns:
+            DataDomeSliderResult: payload (the URL to GET for a solved datadome cookie) and client_hints.
+        """
+        data = self._post_script(f"{self.base_url}/datadome/slider", input_data.to_dict())
+        return DataDomeSliderResult(data["payload"], _client_hints(data))
+
+    def generate_tags_payload(self, input_data: DataDomeTagsInput) -> DataDomeTagsResult:
+        """
+        Returns the DataDome tags payload using the API.
+
+        Args:
+            input_data (DataDomeTagsInput): An instance of DataDomeTagsInput.
+
+        Returns:
+            DataDomeTagsResult: payload (the tags payload) and client_hints.
+        """
+        data = self._post(f"{self.base_url}/datadome/tags", input_data.to_dict())
+        return DataDomeTagsResult(data["payload"], _client_hints(data))
+
     def _build_headers(self) -> Dict[str, str]:
         """
         Builds the headers dictionary for API requests.
@@ -179,6 +226,52 @@ class Session:
                 pass
 
         return content
+
+    def _send(self, url: str, input_data: Dict[str, Any]) -> Tuple[Any, int]:
+        """
+        Sends a request and returns the decoded response body and the status code. A body that is not JSON comes
+        back as an {"error": ...} dict carrying its text, so the caller sees what the server said.
+        """
+        headers = self._build_headers()
+        payload = json.dumps(input_data).encode('utf-8')
+
+        # Compress payload if large enough
+        payload, use_compression = self._compress_payload(payload)
+        if use_compression:
+            headers["content-encoding"] = "gzip"
+
+        response = self.client.post(url, headers=headers, content=payload)
+
+        # Decompress response if needed
+        response_content = self._decompress_response(response)
+        try:
+            response_data = json.loads(response_content)
+        except ValueError:
+            text = response_content.decode('utf-8', errors='replace').strip()
+            response_data = {"error": text[:500] or f"empty response body (status {response.status_code})"}
+        return response_data, response.status_code
+
+    def _post(self, url: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Sends a request and returns the validated response body."""
+        response_data, status_code = self._send(url, input_data)
+        validate_response(response_data, status_code)
+        return response_data
+
+    def _post_script(self, url: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Sends a request that carries a challenge script with only the script's hash in place of the script. The API
+        answers 422 only for a script no client has sent yet (or whose record expired), and the request is then sent
+        once more with the script, which the API stores for every later request.
+        """
+        hashed = with_script_hash(input_data)
+        if hashed is None:
+            return self._post(url, input_data)
+
+        response_data, status_code = self._send(url, hashed)
+        if is_script_required(response_data, status_code):
+            return self._post(url, input_data)
+        validate_response(response_data, status_code)
+        return response_data
 
     def _send_request(self, url: str, input_data: Dict[str, Any]) -> str:
         """

@@ -1,6 +1,6 @@
 # Universal SDK — Python
 
-Python SDK for **Akamai Bot Manager**: sensor data generation, pixel and SBSD challenges, sec-cpt solving and `_abck` cookie validation. Sync and async clients included.
+Python SDK for **Akamai Bot Manager** (sensor data generation, pixel and SBSD challenges, sec-cpt solving and `_abck` cookie validation) and **DataDome** (interstitial, slider and tags). Sync and async clients included.
 
 ## 🔑 Getting API Access
 
@@ -126,6 +126,116 @@ sbsd_data, context = session.generate_sbsd_data(SbsdInput(
 from universal_sdk.akamai import parse_akamai_script_path
 
 script_path = parse_akamai_script_path(html_content)
+```
+
+## 🎯 DataDome
+
+Solve **DataDome** interstitial pages and slider captchas, and generate tags payloads. Every DataDome method returns a
+result object (`payload` plus `client_hints`), so fields the API adds later arrive without breaking your code.
+
+### Device check link
+
+Build the device check link from the blocked page (the response that carried the `dd` object):
+
+```python
+from universal_sdk import parse_interstitial_device_check_link, parse_slider_device_check_link
+
+device_link = parse_interstitial_device_check_link(blocked_html, datadome_cookie, referer)
+# or, for a captcha: parse_slider_device_check_link(blocked_html, datadome_cookie, referer)
+# GET device_link with your own client and keep the body as html
+```
+
+### Challenge bundle
+
+DataDome serves the challenge bundle either inlined in the page or with a `<script defer src="...">` tag, switching per
+request, so check every challenge page:
+
+```python
+from universal_sdk import parse_challenge_script_url
+
+script = ""
+script_url = parse_challenge_script_url(html)
+if script_url is not None:
+    script = your_client.get(script_url).text  # same client, proxy and headers as the challenge page
+```
+
+Pass the bundle as `script`. The SDK sends only its sha256 first and the bundle itself only when the API has not seen
+it yet, so a bundle crosses the network once for every client, not once per solve.
+
+### Interstitial
+
+```python
+from universal_sdk import DataDomeInterstitialInput
+
+result = session.generate_interstitial_payload(DataDomeInterstitialInput(
+    user_agent=user_agent,
+    device_link=device_link,
+    html=html,
+    accept_language=accept_language,
+    ip=ip,
+    script=script,
+))
+
+# POST result.payload to https://geo.captcha-delivery.com/interstitial/
+```
+
+### Slider
+
+```python
+from universal_sdk import DataDomeSliderInput
+
+result = session.generate_slider_payload(DataDomeSliderInput(
+    user_agent=user_agent,
+    device_link=device_link,
+    html=html,
+    puzzle=puzzle_b64,  # the .jpg image, base64 encoded
+    piece=piece_b64,    # the .frag.png image, base64 encoded
+    parent_url=parent_url,
+    accept_language=accept_language,
+    ip=ip,
+    script=script,
+))
+
+# GET result.payload (the check URL)
+```
+
+### Tags
+
+```python
+from universal_sdk import DataDomeTagsInput
+
+result = session.generate_tags_payload(DataDomeTagsInput(
+    user_agent=user_agent,
+    ddk=ddk,                # the site key, from the /js/ request
+    referer=referer,
+    tags_type="ch",         # "ch" the first time, "le" the second
+    version=version,        # the ddv form field
+    accept_language=accept_language,
+    ip=ip,
+    cid=datadome_cookie,
+))
+
+# POST result.payload to DataDome's collector
+```
+
+### HTTP/1.1 (`h1`)
+
+`h1` is an optional field specific to this API (code written for the upstream SDK never sends it, and works
+unchanged). Set `h1=True` on `DataDomeInterstitialInput` or `DataDomeSliderInput` when your connection to
+`geo.captcha-delivery.com` speaks HTTP/1.1: some exits answer in it, and the payload POST then goes over it too. The
+payload then declares `http/1.1` instead of `h2`, so it matches the connection that carries it. Leave it unset on
+HTTP/2, which is what its absence means.
+
+### Client hints
+
+`result.client_hints` holds the Accept-CH headers of the device the payload was generated for, keyed by lowercase
+header name and ready to send verbatim. Send `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform` on every
+request, and any other hint only if the site asked for it in its `Accept-CH` response header:
+
+```python
+always = {"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"}
+requested = {h.strip().lower() for h in response.headers.get("accept-ch", "").split(",") if h.strip()}
+hints = {name: value for name, value in (result.client_hints or {}).items() if name in always | requested}
 ```
 
 ## 📄 License
