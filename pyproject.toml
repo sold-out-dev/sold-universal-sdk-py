@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sold_universal_sdk"
-version = "1.1.0"
+version = "1.2.0"
 description = "Universal SDK - Akamai Bot Manager and DataDome support"
 readme = "README.md"
 requires-python = ">=3.7"
